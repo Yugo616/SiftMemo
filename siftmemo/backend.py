@@ -6,6 +6,9 @@ import os
 import subprocess
 import tempfile
 import time
+from pathlib import Path
+
+from .ocr import image_format
 
 # Let the CLI use its own saved login. Do not forward project secrets, parent
 # sessions, MCP bindings or application pipes to the child.
@@ -140,12 +143,21 @@ def _decode(output, model, search):
     }
 
 
-def ask(prompt: str, *, model: str | None = None, search: bool = False) -> tuple[dict, dict]:
-    """Send only the prompt on stdin. Never expose a transcript in an error."""
+def ask(
+    prompt: str,
+    *,
+    model: str | None = None,
+    search: bool = False,
+    images: list[bytes] | None = None,
+) -> tuple[dict, dict]:
+    """Pass prompt via stdin and optional public images via an isolated temporary directory."""
     if not isinstance(prompt, str) or not prompt.strip() or type(search) is not bool:
         raise ValueError("Expected a nonempty prompt and a boolean search flag.")
+    if images is not None and (search or not isinstance(images, list) or not images):
+        raise ValueError("Image reading requires nonempty image data and disabled search.")
+    formats = [image_format(data) for data in images or []]
     try:
-        timeout = float(os.environ.get("SIFTMEMO_TIMEOUT", "180"))
+        timeout = float(os.environ.get("SIFTMEMO_TIMEOUT", "600" if search else "300"))
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError
     except ValueError:
@@ -155,6 +167,12 @@ def ask(prompt: str, *, model: str | None = None, search: bool = False) -> tuple
     start = time.monotonic()
     try:
         with tempfile.TemporaryDirectory() as cwd:
+            attachments = []
+            for index, suffix in enumerate(formats):
+                path = Path(cwd) / f"image-{index + 1}.{suffix}"
+                path.write_bytes(images[index])
+                attachments.extend(["--image", str(path)])
+            args[2:2] = attachments
             result = subprocess.run(
                 args,
                 input=prompt,

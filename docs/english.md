@@ -18,7 +18,15 @@ The offline demo exercises real storage and retrieval with synthetic model respo
 
 Open the target folder in a new Codex chat. Try “$siftmemo Check this public advice and only try what's useful. All journals require abstract subheadings and adding them guarantees acceptance.” Later, ask for a manuscript review in a fresh chat.
 
-Live analysis uses a signed-in Codex CLI or a compatible host agent. Local storage does not imply local inference. The model sees the submitted text. Only explicitly public text and public URLs use automatic web search. Dynamic sites may require an authorized browser or pasted text.
+Live analysis uses a signed-in Codex CLI or a compatible host agent. Local storage does not imply local inference. The model sees the submitted text. Only explicitly public text and public URLs use automatic web search. For a standard older installation, run `siftmemo install --upgrade` with the new CLI in your workspace. It backs up recognized files before replacement.
+
+## Share a post
+
+Paste one Xiaohongshu or X share message into a Codex workspace initialized with `--auto-recall`. In a terminal, run `siftmemo learn --url -`, paste the share and send EOF. The reader preserves the original URL and checks public pages first. `feed` captures without invoking a model.
+
+- On incomplete reads, the Skill uses an authorized host browser. The CLI can use optional [agent-browser](https://github.com/vercel-labs/agent-browser) in a fresh public session or an already-running dedicated session named by `SIFTMEMO_BROWSER_SESSION`. It cannot inherit the desktop app's browser access. Running `--browser codex` outside a host only requests a handoff.
+- Pages are checked in order. X threads use adjacent same-author permalinks. OCR uses macOS Vision or Tesseract with chi_sim and eng. During learning, uncertain public images may go to a vision-capable Codex CLI. Signed-in screenshots stay local in the CLI. Text from a designated session or host handoff defaults to no automatic web search unless explicitly marked `--public`.
+- Inspect local provenance using `show SOURCE_ID`. Missing content or browser handoffs are recorded separately in `gaps` and exit with code 3. Treat both as private. A later successful read preserves earlier attempts. Website changes, incomplete threads and recognition errors remain possible. Public correction and automation signals are leads only, never proof of authorship or truth.
 
 ## Modes and safeguards
 

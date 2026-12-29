@@ -6,10 +6,9 @@ import sqlite3
 import sys
 from pathlib import Path
 
-from . import __version__
+from . import __version__, capture, gaps
 from .install import install
 from .journal import Journal, dump, initialize
-from .reader import read_url
 from .recall import match
 from .redact import redact
 from .selection import MODES, require, text
@@ -40,7 +39,14 @@ def parser():
 
     def source(p):
         g = p.add_mutually_exclusive_group(required=True)
-        g.add_argument("--url", help="Read a public static HTTP(S) document")
+        g.add_argument("--url", help="Public URL, single X/XHS share text, or - for stdin")
+        g.add_argument("--capture", help="Complete browser report from Codex, JSON file or -")
+        p.add_argument(
+            "--browser",
+            choices=("auto", "codex"),
+            default="auto",
+            help="On incomplete social posts use agent-browser or hand off to Codex",
+        )
         g.add_argument("--file", help="Read UTF-8 text from PATH or - for stdin")
         g.add_argument("--text", help="Short public example. Use stdin for private material.")
         p.add_argument("--origin", help="Attribution for pasted text")
@@ -64,6 +70,9 @@ def parser():
     )
     p = add("install", "Install the bundled Skill in an initialized workspace")
     p.add_argument("--auto-recall", action="store_true")
+    p.add_argument(
+        "--upgrade", action="store_true", help="Back up and update a standard installation"
+    )
     source(add("feed", "Read and save a source locally, without model calls"))
     p = add("learn", "Read, research, select and start trials; task mode pauses for its own agent")
     source(p)
@@ -93,6 +102,8 @@ def parser():
     )
     add("show", "Read one local event, including private fields", "id")
     add("log", "List local event identifiers")
+    add("gap", "Record a missing page without creating a learning source (JSON file or -)", "file")
+    add("gaps", "List local reading gaps including private URLs")
     add("config", "Read the default mode and budget")
     add("replay", "Read a decision and its input at that time", "id")
     add("export", "Emit structural, pseudonymized JSONL on stdout")
@@ -116,19 +127,46 @@ def _answer(path):
 
 
 def _source(log, a):
-    if a.url is not None:
-        return log.source(read_url(a.url), a.url, "public")
-    return log.source(
+    if a.url is not None or a.capture is not None:
+        require(a.origin is None, "Share links already supply an origin")
+        if a.url is not None:
+            try:
+                record = capture.read(
+                    _read("-") if a.url == "-" else a.url,
+                    browser=a.browser,
+                    allow_vision=a.cmd == "learn",
+                    model=getattr(a, "model", None),
+                )
+            except capture.Incomplete as exc:
+                gaps.save(log, exc.origin, **exc.scope)
+                raise
+        else:
+            record = capture.handoff(_json(a.capture))
+        public = a.public or (a.url is not None and not record.get("capture", {}).get("shared"))
+        uid = log.source(**record, visibility="public" if public else "private")
+        response = {"source": uid}
+        if meta := record.get("capture"):
+            response["capture"] = {
+                "via": meta["via"],
+                "posts": len(meta["posts"]),
+                "images": sum(p["image_count"] for p in meta["posts"]),
+            }
+        return response
+    uid = log.source(
         _read(a.file) if a.file is not None else a.text,
         a.origin or "pasted",
         "public" if a.public else "private",
     )
+    return {"source": uid}
 
 
 def _choose(log, a):
     mode = a.mode or log.settings["mode"]
     budget = a.budget if a.budget is not None else log.settings["budget"]
-    require(a.context != "-" or getattr(a, "file", None) != "-", "Stdin can only be used once")
+    require(
+        a.context != "-" or all(getattr(a, k, None) != "-" for k in ("file", "url", "capture")),
+        "Stdin can only be used once",
+    )
     require(budget >= 0, "Budget must be non-negative")
     context = _json(a.context) if a.context is not None else {}
     require(
@@ -137,7 +175,7 @@ def _choose(log, a):
     )
     require(mode != "task" or text(context["task"]), "Need a nonempty task snapshot")
     if a.cmd == "learn":
-        ids = {"source": _source(log, a)}
+        ids = _source(log, a)
         try:
             ids["extract"] = analyze(log, ids["source"], model=a.model)
             ids["verify"] = analyze(log, ids["extract"], model=a.model)
@@ -160,10 +198,33 @@ def _choose(log, a):
 def dispatch(log, a):
     cmd = a.cmd
     if cmd == "install":
-        install(a.workspace, auto_recall=a.auto_recall)
+        install(a.workspace, auto_recall=a.auto_recall, upgrade=a.upgrade)
+        if a.upgrade:
+            return {"installed": True, "upgrade": True}
         return {"installed": True, "auto_recall": a.auto_recall}
+    if cmd == "gap":
+        data = _json(a.file)
+        require(
+            isinstance(data, dict)
+            and {"origin", "reason"} <= data.keys()
+            and not set(data).difference(
+                (
+                    "origin",
+                    "reason",
+                    "posts",
+                    "images",
+                    "expected_posts",
+                    "expected_images",
+                    "resolved_url",
+                )
+            ),
+            "Expected a share origin, failure reason and optional coverage counts",
+        )
+        return {"gap": gaps.save(log, **data)}
+    if cmd == "gaps":
+        return gaps.list_gaps(log)
     if cmd == "feed":
-        return {"source": _source(log, a)}
+        return _source(log, a)
     if cmd == "log":
         return [{k: v for k, v in e.items() if k != "data"} for e in log.events()]
     if cmd == "config":
@@ -240,6 +301,7 @@ def main(argv=None):
                 "prompt",
                 "show",
                 "log",
+                "gaps",
                 "replay",
                 "export",
                 "recall",
@@ -251,6 +313,13 @@ def main(argv=None):
         if value is not None:
             print(dump(value))
         return 0
+    except capture.Incomplete as exc:
+        coverage = {k: v for k, v in exc.scope.items() if k != "resolved_url"}
+        print(
+            dump({"error": "browser_required", "detail": str(exc), "coverage": coverage}),
+            file=sys.stderr,
+        )
+        return 3
     except (OSError, ValueError, sqlite3.Error, RecursionError, OverflowError) as exc:
         print(f"siftmemo: {exc}", file=sys.stderr)
         return 2

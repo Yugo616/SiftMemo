@@ -7,6 +7,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from siftmemo.install import install
+from siftmemo.journal import initialize
 
 
 class InstallTests(unittest.TestCase):
@@ -92,11 +93,115 @@ class InstallTests(unittest.TestCase):
         install(self.root, auto_recall=True)
         first = self.guide.read_bytes()
         self.assertTrue(first.startswith(original + b"\r\n"))
-        for term in ("$siftmemo", "siftmemo.pyz recall --task", "密钥", "不采用", "outcome"):
+        for term in (
+            "$siftmemo",
+            "siftmemo.pyz recall --task",
+            "密钥",
+            "不采用",
+            "outcome",
+            "小红书",
+            "X",
+            "分享文案",
+            "已授权浏览器",
+            "翻译",
+            "总结",
+            "不记录",
+        ):
             self.assertIn(term, first.decode())
         install(self.root, auto_recall=True)
         self.assertEqual(self.guide.read_bytes(), first)
         self.assertEqual(unrelated.read_bytes(), b"notes")
+
+    def old_install(self, *, recall=True, private=True):
+        if private:
+            initialize(self.root)
+        self.guide.write_bytes(b"# Keep these rules\r\n")
+        install(self.root, auto_recall=recall)
+        if recall:
+            original = self.guide.read_bytes().splitlines(keepends=True)
+            self.guide.write_bytes(
+                b"".join(line for line in original if "小红书".encode() not in line) + b"\n# Tail\n"
+            )
+        (self.package / "skills/siftmemo/SKILL.md").write_bytes(b"updated skill\n")
+        (self.package / "skills/siftmemo/agents/openai.yaml").write_bytes(b"interface:\n")
+        return {
+            p.relative_to(self.root): p.read_bytes()
+            for p in (
+                self.guide,
+                self.bundle,
+                self.skill / "SKILL.md",
+                self.skill / "agents/openai.yaml",
+            )
+        }
+
+    def test_upgrade_preserves_previous_assets_and_upgrades_only_standard_block(self):
+        previous = self.old_install()
+        with self.assertRaises(ValueError):
+            install(self.root)
+        self.assertEqual(self.guide.read_bytes(), previous[Path("AGENTS.md")])
+        install(self.root, upgrade=True)
+        private = self.root / ".siftmemo"
+        (backup,) = private.glob("backup-*")
+        for name, data in previous.items():
+            self.assertEqual((backup / name).read_bytes(), data)
+        self.assertNotEqual(self.bundle.read_bytes(), previous[self.bundle.relative_to(self.root)])
+        self.assertEqual((self.skill / "SKILL.md").read_bytes(), b"updated skill\n")
+        self.assertEqual((self.skill / "agents/openai.yaml").read_bytes(), b"interface:\n")
+        guide = self.guide.read_bytes()
+        self.assertEqual(guide.count("小红书".encode()), 1)
+        self.assertEqual(
+            b"".join(
+                line for line in guide.splitlines(keepends=True) if "小红书".encode() not in line
+            ),
+            previous[Path("AGENTS.md")],
+        )
+        install(self.root, upgrade=True)
+        self.assertEqual(self.guide.read_bytes(), guide)
+        self.assertEqual(list(private.glob("backup-*")), [backup])
+
+    def test_upgrade_does_not_turn_manual_invocation_into_auto_recall(self):
+        previous = self.old_install(recall=False)
+        install(self.root, upgrade=True)
+        self.assertEqual(self.guide.read_bytes(), previous[Path("AGENTS.md")])
+
+    def test_customized_zipapp_is_not_overwritten(self):
+        self.old_install()
+        original = self.bundle.read_bytes()
+        self.bundle.write_bytes(original + b"custom note")
+        with self.assertRaises(ValueError):
+            install(self.root, upgrade=True)
+        self.assertEqual(self.bundle.read_bytes(), original + b"custom note")
+        self.bundle.write_bytes(original)
+        with ZipFile(self.bundle, "a") as archive:
+            archive.writestr("siftmemo/local_extension.py", b"custom")
+        changed = self.bundle.read_bytes()
+        with self.assertRaises(ValueError):
+            install(self.root, upgrade=True)
+        self.assertEqual(self.bundle.read_bytes(), changed)
+
+    def test_upgrade_requires_a_safe_backup_location_and_recognizable_install(self):
+        previous = self.old_install(private=False)
+        with self.assertRaises(ValueError):
+            install(self.root, upgrade=True)
+        initialize(self.root)
+        for path in (
+            self.guide,
+            self.bundle,
+            self.skill / "SKILL.md",
+            self.skill / "agents/openai.yaml",
+            self.root / ".siftmemo/.gitignore",
+        ):
+            with self.subTest(path):
+                original = path.read_bytes()
+                path.write_bytes(
+                    original.replace(b"$siftmemo", b"custom") if path == self.guide else b"custom"
+                )
+                with self.assertRaises(ValueError):
+                    install(self.root, upgrade=True)
+                self.assertFalse(list((self.root / ".siftmemo").glob("backup-*")))
+                path.write_bytes(original)
+                for name, data in previous.items():
+                    self.assertEqual((self.root / name).read_bytes(), data)
 
     def test_conflicts_are_checked_before_installing_other_files(self):
         self.bundle.parent.mkdir(parents=True)

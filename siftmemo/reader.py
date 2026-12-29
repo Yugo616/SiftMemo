@@ -5,12 +5,15 @@ import ipaddress
 import re
 import socket
 from contextlib import closing
+from functools import partial
 from html.parser import HTMLParser
 from urllib.parse import quote, urljoin, urlsplit
 
 MAX_BYTES = 2 * 1024 * 1024
 MAX_REDIRECTS = 4
 TIMEOUT = 10
+_PROXY_IPS = ipaddress.ip_network("198.18.0.0/15")
+_MOBILE = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 
 _SKIP = set("head title script style noscript template svg nav aside footer form".split())
 _HEADINGS = set("h1 h2 h3 h4 h5 h6".split())
@@ -80,12 +83,20 @@ class _Body(HTMLParser):
         return "\n".join(line for line in lines if line)
 
 
-def _public_socket(address, timeout, source_address):
+def _public_socket(address, timeout, source_address, *, site_tls=False):
     # Connect only to the numeric address we checked. A second hostname lookup
     # could return a different address, even during the same request.
     addresses = socket.getaddrinfo(*address, type=socket.SOCK_STREAM)
     ips = [ipaddress.ip_address(item[4][0]) for item in addresses]
-    if not ips or any(not ip.is_global or ip.is_multicast or ip.is_reserved for ip in ips):
+
+    # A local DNS proxy may synthesize benchmark addresses. This exception is only
+    # for fixed first-party HTTPS origins with TLS name verification on port 443.
+    def allowed(ip):
+        return (ip.is_global and not ip.is_multicast and not ip.is_reserved) or (
+            site_tls and address[1] == 443 and ip in _PROXY_IPS
+        )
+
+    if not ips or not all(map(allowed, ips)):
         raise ValueError("链接未指向公共网络")
     for ip in ips:
         try:
@@ -95,7 +106,19 @@ def _public_socket(address, timeout, source_address):
     raise last_error
 
 
-def _text(response):
+def _payload(response, limit):
+    if response.getheader("Content-Encoding", "identity").lower() != "identity":
+        raise ValueError("无法读取压缩正文")
+    length = response.length
+    if length is not None and length > limit:
+        raise ValueError("文件过大")
+    data = response.read(limit + 1)
+    if not data or len(data) > limit or (length is not None and len(data) != length):
+        raise ValueError("传输不完整或超出大小限制")
+    return data
+
+
+def _text(response, raw):
     mime = response.headers.get_content_type()
     if not response.getheader("Content-Type") or mime not in (
         "text/html",
@@ -103,22 +126,17 @@ def _text(response):
         "application/xhtml+xml",
     ):
         raise ValueError("仅支持静态网页或纯文本")
-    if response.getheader("Content-Encoding", "identity").lower() != "identity":
-        raise ValueError("无法读取压缩正文")
-    length = response.length
-    if length is not None and length > MAX_BYTES:
-        raise ValueError("网页过大")
-    data = response.read(MAX_BYTES + 1)
-    if len(data) > MAX_BYTES:
-        raise ValueError("网页过大")
-    if length is not None and len(data) != length:
-        raise ValueError("正文传输不完整")
+    data = _payload(response, MAX_BYTES)
     charset = response.headers.get_content_charset()
     if not charset and mime != "text/plain":
         meta = re.search(rb"""<meta\s+[^>]*?charset\s*=\s*['"]?([\w.-]+)""", data[:1024], re.I)
         if meta:
             charset = meta[1].decode("ascii")
     text = data.decode(charset or "utf-8-sig").strip()
+    if raw:
+        if not text or "\x00" in text:
+            raise ValueError("未取得有效页面")
+        return text
     if mime != "text/plain":
         text = _Body().extract(text)
     if not text or "\x00" in text or _GATE.search(text):
@@ -126,10 +144,17 @@ def _text(response):
     return text
 
 
-def read_url(url: str) -> str:
-    """Return visible text or explain how to supply a missing original."""
+def _fetch(url, raw):
+    from .share import platform, post_id
+
+    site, key = platform(url), post_id(url)
+    if raw and not site:
+        raise ValueError("仅接受已支持平台的分享链接")
     try:
         for _ in range(MAX_REDIRECTS + 1):
+            if platform(url) != site or (key and post_id(url) != key):
+                raise ValueError("跳转目标不属于同一平台的原帖")
+            key = key or post_id(url)
             parts = urlsplit(url)
             if (
                 parts.scheme not in ("http", "https")
@@ -149,8 +174,11 @@ def read_url(url: str) -> str:
             port = transport.default_port if parts.port is None else parts.port
             with closing(transport(parts.hostname, port, timeout=TIMEOUT)) as conn:
                 # http.client keeps the hostname for TLS validation and the Host header.
-                conn._create_connection = _public_socket
-                conn.request("GET", quote(path, safe="/%?&=;:+,@!$'()*~-"))
+                conn._create_connection = partial(
+                    _public_socket, site_tls=bool(site and parts.scheme == "https")
+                )
+                headers = {"User-Agent": _MOBILE} if site == "xhs" else {}
+                conn.request("GET", quote(path, safe="/%?&=;:+,@!$'()*~-"), headers=headers)
                 with conn.getresponse() as response:
                     location = response.getheader("Location")
                     if response.status in (301, 302, 303, 307, 308) and location:
@@ -160,9 +188,98 @@ def read_url(url: str) -> str:
                         continue
                     if response.status != 200:
                         raise ValueError(f"未取得完整正文（HTTP {response.status}）")
-                    return _text(response)
+                    return url, _text(response, raw)
         raise ValueError("链接重定向次数过多")
     except (OSError, http.client.HTTPException, UnicodeError, LookupError, AssertionError) as exc:
         raise ValueError("网络连接或正文解码失败，请粘贴原帖全文。") from exc
     except ValueError as exc:
         raise ValueError(f"{exc}，请粘贴原帖全文。") from exc
+
+
+def _retry_transient(get, url):
+    # A single retry only for interrupted unauthenticated GETs. No retry on HTTP
+    # status, challenge, TLS certificate, parser or domain validation failures.
+    try:
+        return get(url)
+    except ValueError as exc:
+        if not isinstance(
+            exc.__cause__, (TimeoutError, ConnectionResetError, http.client.RemoteDisconnected)
+        ):
+            raise
+    return get(url)
+
+
+def read_public(url: str) -> tuple[str, str]:
+    """Read a supported public share and return its final URL and raw page."""
+    return _retry_transient(partial(_fetch, raw=True), url)
+
+
+def redirect_x(url):
+    """Inspect a t.co response header. Never navigate an unverified destination."""
+    from .share import platform, post_id
+
+    p = urlsplit(url)
+    if p.hostname != "t.co" or platform(url) != "x":
+        raise ValueError("需要具体的 X 短链接")
+    try:
+        with closing(http.client.HTTPSConnection("t.co", timeout=TIMEOUT)) as conn:
+            conn._create_connection = partial(_public_socket, site_tls=True)
+            conn.request("GET", p.path)
+            with conn.getresponse() as response:
+                dest = response.getheader("Location")
+                if (
+                    response.status in (301, 302, 303, 307, 308)
+                    and platform(dest) == "x"
+                    and post_id(dest)
+                    and urlsplit(dest).scheme == "https"
+                ):
+                    return dest
+    except (OSError, http.client.HTTPException):
+        pass
+    raise ValueError("短链接未确认指向 X 原帖，请提供帖子直链。")
+
+
+def read_image(url: str) -> bytes:
+    return _retry_transient(_read_image, url)
+
+
+def _read_image(url: str) -> bytes:
+    """Read an image declared by a public note. No profile, cookies or redirects."""
+    parts = urlsplit(url)
+    if (
+        parts.scheme != "https"
+        or not parts.hostname
+        or parts.netloc.lower() != parts.hostname
+        or not re.fullmatch(r"[a-z0-9-]+\.(?:xhscdn|rednotecdn)\.com", parts.hostname)
+        or not parts.path
+        or re.search(r"[\s\\]", url)
+    ):
+        raise ValueError("配图不在受支持的 HTTPS 图片域")
+    try:
+        with closing(http.client.HTTPSConnection(parts.hostname, timeout=TIMEOUT)) as conn:
+            conn._create_connection = partial(_public_socket, site_tls=True)
+            path = parts.path + ("?" + parts.query if parts.query else "")
+            conn.request(
+                "GET", quote(path, safe="/%?&=;:+,@!$'()*~-"), headers={"User-Agent": _MOBILE}
+            )
+            with conn.getresponse() as response:
+                if response.status != 200 or response.headers.get_content_type() not in (
+                    "image/jpeg",
+                    "image/png",
+                    "image/webp",
+                ):
+                    raise ValueError("取不到原图")
+                return _payload(response, 24 * 1024 * 1024)
+    except (OSError, http.client.HTTPException, UnicodeError) as exc:
+        raise ValueError("读取配图失败") from exc
+
+
+def read_url(url: str) -> str:
+    """Read generic pages as visible text. Social posts require stronger checks."""
+    from .share import platform, static_capture
+
+    if platform(url):
+        from .capture import validate
+
+        return validate(url, static_capture(url), "static")["text"]
+    return _fetch(url, raw=False)[1]

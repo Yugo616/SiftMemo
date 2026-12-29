@@ -130,3 +130,121 @@ class ReaderTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "粘贴") as caught:
             reader.read_url("https://example.org/?token=secret")
         self.assertNotIn("secret", str(caught.exception))
+
+    def test_raw_public_html_and_final_url_are_available_after_short_link(self):
+        destination = "http://www.xiaohongshu.com/discovery/item/demo?from=app"
+        page = "<article>Here is the post</article>"
+        self.serve(response(status=302, headers=f"Location: {destination}\r\n"), response(page))
+        self.assertEqual(reader.read_public("http://xhslink.com/a/id"), (destination, page))
+
+    def test_social_redirects_have_to_stay_in_the_same_post_and_platform(self):
+        for destination in [
+            "http://example.org",
+            "http://x.com/home",
+            "http://x.com/user/status/2",
+            "http://xhslink.com/o/abc",
+            "http://x.com:5000/user/status/1",
+        ]:
+            with self.subTest(destination=destination):
+                self.serve(response(status=302, headers=f"Location: {destination}\r\n"))
+                with self.assertRaises(ValueError):
+                    reader.read_public("http://x.com/user/status/1")
+
+    def test_public_share_reader_only_connects_to_allowed_post_domains(self):
+        for url in [
+            "https://example.org/",
+            "https://x.com/home",
+            "https://x.com.example.org/u/status/1",
+        ]:
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                reader.read_public(url)
+        self.dns.assert_not_called()
+
+    def test_short_link_cannot_switch_post_after_first_concrete_redirect(self):
+        self.serve(
+            response(status=302, headers="Location: http://www.xiaohongshu.com/explore/note1\r\n"),
+            response(status=302, headers="Location: /explore/note2\r\n"),
+            response("<article>wrong</article>"),
+        )
+        with self.assertRaises(ValueError):
+            reader.read_public("http://xhslink.com/a/demo")
+        self.assertEqual(self.dns.call_count, 2)
+
+    def test_only_pinned_social_tls_can_use_a_fake_ip_proxy(self):
+        self.dns.return_value = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("198.18.0.9", 443))]
+        for bad in ["http://example.org/", "https://example.org/", "http://xhslink.com/o/demo"]:
+            with self.assertRaises(ValueError):
+                reader._fetch(bad, raw="xhslink" in bad)
+        self.connect.assert_not_called()
+        url = "https://www.rednote.com/discovery/item/abc"
+        self.serve(response("post"), response(b"png", "image/png"))
+        with patch("ssl.SSLContext.wrap_socket", return_value=self.connect.return_value):
+            self.assertEqual(reader.read_public(url), (url, "post"))
+            self.assertIn(b"Mobile", self.connect.return_value.sendall.call_args.args[0])
+            self.assertEqual(reader.read_image("https://sns-web-i10.rednotecdn.com/a"), b"png")
+
+    def test_never_fetch_arbitrary_media_or_follow_a_content_redirect(self):
+        for url in [
+            "https://127.0.0.1/x",
+            "http://sns-web-i10.rednotecdn.com/a",
+            "https://sns-web-i10.rednotecdn.com.evil.org/x",
+            "https://user@sns-web-i10.rednotecdn.com/a",
+            "https://sns-web-i10.rednotecdn.com:42/x",
+        ]:
+            with self.assertRaises(ValueError):
+                reader.read_image(url)
+        self.dns.assert_not_called()
+        self.serve(response(status=302, headers="Location: https://example.org/\r\n"))
+        with patch("ssl.SSLContext.wrap_socket", return_value=self.connect.return_value):
+            with self.assertRaises(ValueError):
+                reader.read_image("https://sns-web-i10.rednotecdn.com/a")
+        self.assertEqual(self.dns.call_count, 1)
+
+    def test_t_co_never_opens_third_party_locations(self):
+        valid = "https://x.com/name/status/12"
+        for target in [
+            "https://other.example/",
+            "http://127.0.0.1/",
+            "https://x.com/home",
+            "https://t.co/nested",
+            valid,
+        ]:
+            self.serve(response(status=302, headers=f"Location: {target}\r\n"))
+            with patch("ssl.SSLContext.wrap_socket", return_value=self.connect.return_value):
+                if target == valid:
+                    self.assertEqual(reader.redirect_x("https://t.co/abc"), target)
+                else:
+                    with self.assertRaises(ValueError):
+                        reader.redirect_x("https://t.co/abc")
+        self.assertEqual(self.dns.call_count, 5)
+
+    def test_only_transient_public_failures_retry(self):
+        for method, link in [
+            (reader.read_public, "https://x.com/a/status/2"),
+            (reader.read_image, "https://sns-web-i10.rednotecdn.com/a"),
+        ]:
+            self.serve(
+                response(b"done", "image/png" if method == reader.read_image else "text/html")
+            )
+            self.connect.side_effect = [TimeoutError(), self.connect.return_value]
+            with patch("ssl.SSLContext.wrap_socket", return_value=self.connect.return_value):
+                self.assertTrue(method(link))
+        self.assertEqual(self.dns.call_count, 4)
+
+    def test_python_text_api_also_includes_every_image(self):
+        url = "https://www.xiaohongshu.com/explore/example"
+        note = dict(
+            url=url,
+            body="First body",
+            complete=True,
+            image_count=2,
+            images=[{"page": 1, "text": "First page"}, {"page": 2, "text": "Second page"}],
+        )
+        with patch(
+            "siftmemo.share.static_capture",
+            return_value={"posts": [note], "resolved_url": url, "thread_complete": True},
+        ):
+            self.assertIn("Second page", reader.read_url(url))
+            note["image_count"] = 3
+            with self.assertRaises(ValueError):
+                reader.read_url(url)

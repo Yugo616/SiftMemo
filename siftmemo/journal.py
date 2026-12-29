@@ -148,12 +148,15 @@ class Journal:
             raise ValueError("Event already committed or missing parent") from exc
         return uid
 
-    def source(self, text, origin="pasted", visibility="private"):
+    def source(self, text, origin="pasted", visibility="private", *, capture=None):
         require(
             selection.text(text) and selection.text(origin) and visibility in ("private", "public"),
             "Need readable source text, provenance and visibility",
         )
-        return self._append("source", None, text=text, origin=origin, visibility=visibility)
+        metadata = {} if capture is None else {"capture": capture}
+        return self._append(
+            "source", None, text=text, origin=origin, visibility=visibility, **metadata
+        )
 
     def extract(self, source_id, response, usage=None, version="external"):
         items = selection.extract(self.get(source_id, "source")["data"], response)

@@ -1,6 +1,6 @@
 # 本地程序与回放协议 · v1
 
-所有命令默认使用当前目录。也可在子命令前传 `--workspace 目录`。成功时标准输出为 JSON，导出为 JSONL。失败时标准错误说明原因，退出状态为 2。文本和 JSON 文件采用 UTF-8，路径 `-` 表示标准输入。用 `python3 -m siftmemo 子命令 --help` 查看参数。
+所有命令默认使用当前目录。也可在子命令前传 `--workspace 目录`。成功时标准输出为 JSON，导出为 JSONL。普通错误退出状态为 2，分享内容需要补读时为 3。文本和 JSON 文件采用 UTF-8，路径 `-` 表示标准输入。用 `python3 -m siftmemo 子命令 --help` 查看参数。
 
 ## 按步骤运行一个完整例子
 
@@ -34,7 +34,7 @@ siftmemo_demo export > "$work/.siftmemo/structural.jsonl"
 
 | 阶段 | 操作 | 输出与限制 |
 | --- | --- | --- |
-| 保存 | `feed --url URL`、`feed --file -` 或 `feed --text TEXT` | 返回 source ID。链接只读取公开静态正文。粘贴正文可附加 `--origin` 保存原出处 |
+| 保存 | `feed --url URL`、`feed --file -` 或 `feed --text TEXT` | 返回 source ID。分享链接可从标准输入传入，支持授权浏览器。粘贴正文可附加 `--origin` 保存原出处 |
 | 提取 | `extract SOURCE` | 返回 extract ID。原建议必须带原文逐字片段，允许零条。见 [extract.json](../examples/extract.json) |
 | 核验 | `verify EXTRACT` | 返回 verify ID，即后续共用的批次号。每条建议单独核查，可附同一问题的替代方案。见 [verify.json](../examples/verify.json) |
 | 冻结 | `prepare BATCH --mode MODE --budget N` | 返回 request ID 和完整提示词，不调用模型。task 模式另需 `--context` |
@@ -42,9 +42,27 @@ siftmemo_demo export > "$work/.siftmemo/structural.jsonl"
 | 应用 | `apply DECISION` | 仅让 adopt 条目进入 trial。未应用的其他分支不会影响召回 |
 | 召回 | `recall --task TEXT` | 返回匹配项，包含形如 `DECISION:KEY` 的记忆 ID。按组匹配，组间全部满足、组内任一别名命中，排除词优先，默认最多 3 条 |
 
-`learn` 串联上述采集、核查、筛选和应用。输入是公开的网页链接时启用搜索，粘贴的文字只有明确加 `--public` 才自动联网。私有文本仍会送给配置的模型，默认只分析，核验标记为 unknown。未读到原文就停止。若某个阶段失败，`log` 可查最近已保存的 ID。从下一阶段继续，无需重复建库。重做核验会得到新的批次。
+`learn` 串联上述采集、核查、筛选和应用。从公开页面取到材料时启用搜索，粘贴的文字只有明确加 `--public` 才自动联网。私有文本仍会送给配置的模型，默认只分析，核验标记为 unknown。未读到原文就停止。若某个阶段失败，`log` 可查最近已保存的 ID。从下一阶段继续，无需重复建库。重做核验会得到新的批次。
 
-自动后端依赖支持相应标志的 Codex CLI。用 `--model` 显式指定受支持的模型名。可通过环境变量 `SIFTMEMO_TIMEOUT` 设置单次模型调用的秒数。网络、登录或模型返回格式出错会停止该步骤。工具不会自行提权。可用 `prompt SOURCE`、`prompt EXTRACT` 查看任务，交给获准的 Agent，再将对应 JSON 用 `--response FILE` 传回。脱敏导出前不要公开这些提示词。
+自动后端依赖支持相应标志的 Codex CLI。用 `--model` 显式指定受支持的模型名。可通过环境变量 `SIFTMEMO_TIMEOUT` 设置单次模型调用的秒数，默认搜索核验 600 秒，其他调用 300 秒。网络、登录或模型返回格式出错会停止该步骤。工具不会自行提权。可用 `prompt SOURCE`、`prompt EXTRACT` 查看任务，交给获准的 Agent，再将对应 JSON 用 `--response FILE` 传回。脱敏导出前不要公开这些提示词。
+
+## 分享链接与浏览器
+
+一次处理一篇。在初始化过的目录运行 `siftmemo learn --url -`，通过标准输入传入完整分享文案。支持 xhslink、小红书笔记、RedNote、X 和 Twitter 帖子。t.co 必须能确认首跳为 HTTPS 的 X 或 Twitter 状态页。混合多条链接、主页和搜索页会被拒绝。原始链接按提交时的形式保存在本地，实际读取平台链接使用 HTTPS。
+
+1. **公开读取**。小红书移动版正文、图集页数、顺序和原图必须一致。程序只读取公开 HTML 及页面声明的平台静态图。只凭标题、分享文案或摘要无法通过。X 静态单帖需要结构化正文和可见文本互相印证，无父帖、回复及媒体。其他情况进入浏览器。
+2. **独立命令行**。自动尝试 PATH 上的 [agent-browser](https://github.com/vercel-labs/agent-browser)（实测 0.27.0）。缺省使用临时公开会话。需要已登录会话时，可按下例先在独立窗口中自行登录，另一个平台请使用相应官网。设置的会话名必须已在 `agent-browser session list` 中。请勿在读取时切换该会话的标签页。
+
+```sh
+agent-browser --session reading --headed open https://www.xiaohongshu.com/
+export SIFTMEMO_BROWSER_SESSION=reading
+siftmemo learn --url -
+```
+
+3. **Codex 宿主**。`learn --browser codex --url -` 在公开内容不足时以退出码 3 和标准错误 JSON `browser_required` 请求宿主接手。单独运行该标志无法控制桌面应用。已安装的 [Skill](../siftmemo/skills/siftmemo/SKILL.md) 指导 Agent 自动通过获准的浏览器查看原帖，以 `learn --capture -` 交回逐帖、逐图记录。该文件包含 JSON 示例。程序校验地址、页序、正文、父帖和完整性声明，但无法证明宿主有无漏报。受限内容只在有相应授权时处理。指定登录会话和宿主交接默认禁用网页搜索，公开材料可以显式加 `--public`。模型仍会接收待分析文字。
+4. **配图与串帖**。先做本地 OCR，缺少引擎或置信度不足时，`learn` 可把公开原图或临时公开会话中的目标图像交给视觉模型。指定登录会话的截图不会送往该模型。`feed` 不调用模型。独立浏览器逐张核对小红书页码，X 从目标帖向前后打开同作者的相邻永久链接并核对回链和编号，最多 32 帖。单帖最多 100 图，公开原图每张上限 24 MiB，整组上限 96 MiB。页面改版、虚拟列表、未显示的续帖、重复图、视频或低质量图片都可能影响覆盖。无法保证 OCR 和视觉识别逐字正确。
+5. **评论与账号**。读取当前可见的相关小红书评论，最多检查 24 条、保留 5 条短更正线索。正文指向必需的作者补充时要取得完整步骤。一般评论只用于核查。宿主必要时可以核对明确的自动化标记、AI 内容声明和最多 8 条公开短样本。程序保留标志和重复、近似、只改数字的配对数量，丢弃样本文本。独立 CLI 不自动遍历主页。批量发文线索只影响寻找独立证据的方式，不产生机器人身份结论。
+6. **范围与恢复**。`show SOURCE_ID` 的 data.origin 和 data.capture 记录原链接、实际地址、读取方式、逐帖页码、评论线索和可用的视觉计量。失败时不创建 source。`gaps` 记录各次交接或失败当时已确认的数量，未知总数为 null。之后补读成功仍保留之前的尝试。外部客户端可用 `gap -` 记录缺失，例如 `{"origin":"https://x.com/example/status/123","reason":"thread","posts":2,"expected_posts":3}`。失败记录独立于学习事件，不被召回或导出。原始链接可能含敏感分享参数，勿公开日志。
 
 ## 三种上下文
 

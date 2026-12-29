@@ -27,11 +27,14 @@ _BLOCKED = re.compile(
     r"^(?:log in to x|sign up for x|登录小红书|扫码登录|show this thread)$",
     re.I | re.M,
 )
-_TRUNCATED = re.compile(
-    r"(?:…|\.{3}|展开(?:全文|更多)?|查看全文|阅读全文|显示更多|未完待续|"
-    r"\b(?:show more|read more|view more|see more|continue reading|to be continued))\s*$",
-    re.I | re.M,
+_EXPAND = (
+    r"(?:展开(?:全文|更多)?|查看全文|阅读全文|显示更多|未完待续|"
+    r"\b(?:show more|read more|view more|see more|continue reading|to be continued))\s*$"
 )
+_TRUNCATED = re.compile(r"(?:…|\.{3})\s*$|" + _EXPAND, re.I | re.M)
+# A screenshot can contain intermediate console progress lines ending in "...".
+# Still reject a cut-off final line and any visible expansion control.
+_IMAGE_TRUNCATED = re.compile(r"(?:…|\.{3})\s*\Z|" + _EXPAND, re.I | re.M)
 _REF_IMAGE = re.compile(r"(?:见图|如图|看图|图中|配图|左滑|右滑)")
 _IMAGE_NUMBER = re.compile(
     r"(?:图\s*([一二三四五六七八九十0-9]{1,3})|第\s*([一二三四五六七八九十0-9]{1,3})\s*张图)"
@@ -79,7 +82,7 @@ def _images(post):
         require(
             not reader._GATE.search(content)
             and not _BLOCKED.search(content)
-            and not _TRUNCATED.search(content),
+            and not _IMAGE_TRUNCATED.search(content),
             f"配图第 {page} 页被遮挡或文字不完整",
         )
         yield page, content

@@ -400,3 +400,20 @@ class CaptureTests(unittest.TestCase):
                 capture.read(SHARE, browser="codex", allow_vision=True)
             self.assertEqual(err.exception.scope["images"], 1)
             self.assertEqual(err.exception.scope["expected_images"], 2)
+
+    def test_progress_lines_inside_complete_images_are_not_expansion_controls(self):
+        for progress in ("Preparing report...", "计算中…"):
+            full = progress + "\nResult: passed\nRows checked: 42"
+            p = piece(X, images=[{"page": 1, "text": full}], image_count=1)
+            self.assertIn(full, capture.validate(X, article(X, p), "codex")["text"])
+        for cut in (
+            "第一段\n显示更多\n下一段",
+            "语句被截断…",
+            "Incomplete...",
+            "话题… 展开全文\n#技巧",
+        ):
+            p = piece(X, images=[{"page": 1, "text": cut}], image_count=1)
+            with self.assertRaises(ValueError):
+                capture.validate(X, article(X, p), "codex")
+        with self.assertRaises(ValueError):
+            capture.validate(X, article(X, piece(X, "Unexpanded…\n#example")), "codex")

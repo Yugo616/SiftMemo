@@ -1,0 +1,72 @@
+{
+  "queries": [
+    "摘要 正文 数据一致性",
+    "abstract table discrepancies rounding exceptions",
+    "投稿模板 录用率 对照研究 选择偏差"
+  ],
+  "alternatives": [
+    {
+      "key": "aligned",
+      "alternative_to": "raw",
+      "quote": "",
+      "claim": "统一统计口径和显示精度能避免把舍入差异误报为错误。",
+      "action": "按人群、指标、时间窗和分母对齐摘要与表格。统一单位，按摘要精度舍入。对仍有差异的数字列出原值、位置和复算结果，保留原稿供核实。",
+      "when": "摘要和正文表格中有可对应的数值，且统计口径和精度可判断。",
+      "requires": [["摘要", "abstract"], ["表格", "数据表", "table"], ["数字", "比例", "数值", "values"]],
+      "exclude": ["仅翻译", "translate only"],
+      "risk": "low"
+    }
+  ],
+  "checks": [
+    {
+      "key": "raw",
+      "verdict": "mixed",
+      "note": "对照能发现抄录错误，但不同显示精度会产生反例。",
+      "evidence": [
+        {
+          "url": "https://example.org/fixture/transcription",
+          "origin": "合成校样 A",
+          "stance": "support",
+          "finding": "同一组的 20 人中有 8 人达标，摘要误抄为 80%，表格为 40%。"
+        },
+        {
+          "url": "https://example.org/fixture/rounding",
+          "origin": "合成校样 B",
+          "stance": "oppose",
+          "finding": "三人中一人达标。摘要写 33%，表格写 33.33%，数值相容。"
+        }
+      ]
+    },
+    {
+      "key": "rigor",
+      "verdict": "unknown",
+      "note": "原则合理，但没有具体步骤和可观察的结果，无法检验其增益。",
+      "evidence": []
+    },
+    {
+      "key": "promise",
+      "verdict": "unknown",
+      "note": "合成帖没有交代基线、样本、期刊和对照条件，无法支持幅度或保证。",
+      "evidence": []
+    },
+    {
+      "key": "aligned",
+      "verdict": "supported",
+      "note": "合成算例支持处理舍入差异，适用范围限于口径清楚的结果。",
+      "evidence": [
+        {
+          "url": "https://example.org/fixture/rounding",
+          "origin": "合成校样 B",
+          "stance": "support",
+          "finding": "按摘要的小数位舍入后，33.33% 与 33% 相符。"
+        },
+        {
+          "url": "https://example.org/fixture/denominators",
+          "origin": "合成校样 C",
+          "stance": "scope",
+          "finding": "入组人群和完成随访人群的分母不同，不能直接比较比例。"
+        }
+      ]
+    }
+  ]
+}

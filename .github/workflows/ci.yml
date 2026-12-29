@@ -1,0 +1,51 @@
+name: CI
+
+"on": [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: "3.11"
+          - os: ubuntu-latest
+            python: "3.13"
+          - os: macos-latest
+            python: "3.13"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+      - name: Build and check wheel contents
+        run: |
+          python -m pip wheel --no-deps --wheel-dir dist .
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          wheel, = Path("dist").glob("*.whl")
+          expected = {p.as_posix() for p in Path("siftmemo").glob("*.py")}
+          expected.update({"siftmemo/skills/siftmemo/SKILL.md",
+                           "siftmemo/skills/siftmemo/agents/openai.yaml"})
+          with ZipFile(wheel) as archive:
+              files = {p for p in archive.namelist() if not p.split("/")[0].endswith(".dist-info")}
+              assert files == expected, files ^ expected
+          PY
+      - name: Verify the installed CLI and standalone skill outside the checkout
+        run: |
+          python -m pip install --no-index --no-deps dist/*.whl
+          cd "$(mktemp -d)"
+          siftmemo --help
+          siftmemo init --install-skill
+          python -I -S .agents/skills/siftmemo/scripts/siftmemo.pyz --help

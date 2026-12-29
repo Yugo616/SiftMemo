@@ -1,0 +1,28 @@
+{
+  "choices": [
+    {
+      "key": "aligned",
+      "decision": "adopt",
+      "reason": "能用原稿中的计数复算，且不需要自动改稿。",
+      "change": "核对时会列出未能用口径或舍入解释的差异和所在位置。"
+    },
+    {
+      "key": "raw",
+      "decision": "reject",
+      "reason": "反例表明单看数字字符串会把正常舍入当成错误。",
+      "change": ""
+    },
+    {
+      "key": "rigor",
+      "decision": "defer",
+      "reason": "等有可执行的检查步骤和判据后再评估。",
+      "change": ""
+    },
+    {
+      "key": "promise",
+      "decision": "reject",
+      "reason": "没有可靠依据，不能承诺录用率。",
+      "change": ""
+    }
+  ]
+}

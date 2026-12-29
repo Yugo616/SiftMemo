@@ -1,0 +1,11 @@
+{
+  "suite": "synthetic-returns-v1",
+  "baseline": {
+    "day7": "conflict",
+    "day14": "conflict"
+  },
+  "trial": {
+    "day7": "conflict",
+    "day14": "rounding"
+  }
+}

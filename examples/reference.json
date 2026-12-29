@@ -1,0 +1,7 @@
+{
+  "suite": "synthetic-returns-v1",
+  "expected": {
+    "day7": "conflict",
+    "day14": "rounding"
+  }
+}
